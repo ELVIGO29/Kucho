@@ -19,6 +19,23 @@ data class ActualizarEstadoSolicitudRequest(
     @SerializedName("estado") val estado: String // "EN_PROGRESO", "FINALIZADO"
 )
 
+/**
+ * Modelo de Solicitud encolada localmente para sincronización Offline-First (Outbox Pattern).
+ * Se persiste en SQLite cuando el usuario crea una solicitud sin conexión.
+ */
+data class SolicitudPendienteSync(
+    val idLocal: String,
+    val idCategoria: String,
+    val descripcion: String,
+    val distrito: String,
+    val referenciaDireccion: String? = null,
+    val latitud: Double? = null,
+    val longitud: Double? = null,
+    val precioPactado: Double? = null,
+    val fechaCreacion: String,
+    val nombreCategoria: String = "Servicio Solicitado"
+)
+
 data class SolicitudResponse(
     @SerializedName("idSolicitud") val idSolicitud: String,
     @SerializedName("descripcion") val descripcion: String,

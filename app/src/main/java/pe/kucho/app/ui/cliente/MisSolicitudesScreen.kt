@@ -1,21 +1,26 @@
 package pe.kucho.app.ui.cliente
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -27,7 +32,10 @@ import pe.kucho.app.data.repository.SolicitudRepository
 import pe.kucho.app.ui.shared.InAppNotificationData
 import pe.kucho.app.ui.shared.NegociacionDinamicaSheet
 import pe.kucho.app.ui.shared.NotificacionInAppOverlay
+import pe.kucho.app.ui.shared.OfflineBanner
+import pe.kucho.app.ui.shared.PaginationBar
 import pe.kucho.app.ui.shared.SeguimientoServicioCard
+import pe.kucho.app.ui.shared.SkeletonList
 import pe.kucho.app.ui.shared.TipoNotificacionInApp
 import pe.kucho.app.ui.shared.rememberInAppNotificationState
 
@@ -47,18 +55,23 @@ fun MisSolicitudesScreen(
 
     var solicitudes by remember { mutableStateOf<List<SolicitudResponse>>(emptyList()) }
     var cargando by remember { mutableStateOf(true) }
+    var currentPage by remember { mutableIntStateOf(0) }
+    val pageSize = 10
+    var hasNextPage by remember { mutableStateOf(false) }
 
     val negociacionesPorSolicitud = remember { mutableStateMapOf<String, List<NegociacionResponse>>() }
     val procesandoNegociacion = remember { mutableStateMapOf<String, Boolean>() }
 
-    fun cargarDatos() {
+    fun cargarDatos(page: Int = currentPage) {
+        currentPage = page
         cargando = true
         if (!NetworkChecker.isConnected(context)) {
             Toast.makeText(context, "Sin conexión. Mostrando datos en caché.", Toast.LENGTH_SHORT).show()
         }
         scope.launch {
-            solicitudRepository.obtenerMisSolicitudesCliente().onSuccess { lista ->
+            solicitudRepository.obtenerMisSolicitudesCliente(page = page, size = pageSize).onSuccess { lista ->
                 solicitudes = lista
+                hasNextPage = lista.size >= pageSize
                 cargando = false
 
                 lista.filter { it.estado.equals("ABIERTO", ignoreCase = true) }.forEach { sol ->
@@ -68,6 +81,7 @@ fun MisSolicitudesScreen(
                 }
             }.onFailure {
                 solicitudes = emptyList()
+                hasNextPage = false
                 cargando = false
             }
         }
@@ -97,16 +111,15 @@ fun MisSolicitudesScreen(
                 )
             }
         ) { padding ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-                    .background(Color(0xFFF8FAFC))
+                    .background(MaterialTheme.colorScheme.background)
             ) {
+            OfflineBanner()
             if (cargando) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFF6366F1))
-                }
+                SkeletonList(count = 4, modifier = Modifier.fillMaxSize())
             } else if (solicitudes.isEmpty()) {
                 Column(
                     modifier = Modifier
@@ -115,7 +128,20 @@ fun MisSolicitudesScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text("📋", fontSize = 56.sp)
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF6366F1).copy(alpha = 0.1f),
+                        modifier = Modifier.size(80.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Assignment,
+                                contentDescription = null,
+                                tint = Color(0xFF6366F1),
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         "No tienes solicitudes",
@@ -278,8 +304,8 @@ fun MisSolicitudesScreen(
                                         }
                                     }
 
-                                    // Si la solicitud está ABIERTA, botón para cancelar si el cliente lo desea
-                                    if (sol.estado.equals("ABIERTO", ignoreCase = true)) {
+                                    // Si la solicitud está ABIERTA y aún no tiene ofertas, botón para cancelar
+                                    if (sol.estado.equals("ABIERTO", ignoreCase = true) && negociaciones.isEmpty()) {
                                         Spacer(modifier = Modifier.height(14.dp))
                                         OutlinedButton(
                                             onClick = {
@@ -287,8 +313,12 @@ fun MisSolicitudesScreen(
                                                     solicitudRepository.cancelarSolicitud(sol.idSolicitud).onSuccess {
                                                         Toast.makeText(context, "Solicitud cancelada", Toast.LENGTH_SHORT).show()
                                                         cargarDatos()
-                                                    }.onFailure {
-                                                        Toast.makeText(context, "Error al cancelar solicitud", Toast.LENGTH_SHORT).show()
+                                                    }.onFailure { err ->
+                                                        Toast.makeText(
+                                                            context,
+                                                            err.localizedMessage ?: "Error al cancelar solicitud",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
                                                     }
                                                 }
                                             },
@@ -315,45 +345,88 @@ fun MisSolicitudesScreen(
                                 )
                             }
 
-                            // 3. Propuesta 2 (A): Centro de Negociación y Contraofertas si la solicitud está ABIERTA
+                            // 3. Centro de Negociación agrupado visualmente con su solicitud padre
                             if (sol.estado.equals("ABIERTO", ignoreCase = true)) {
-                                Text(
-                                    text = "🤝 Ofertas Recibidas (${negociaciones.size})",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                    color = Color(0xFF0F172A),
-                                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                                )
-
-                                if (negociaciones.isEmpty()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = Color.White,
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFFF8FAFC),
+                                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(4.dp)
+                                                .fillMaxHeight()
+                                                .background(Color(0xFF6366F1))
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Text("⏳", fontSize = 24.sp)
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color(0xFFEEF2FF)
+                                                ) {
+                                                    Text(
+                                                        text = "${negociaciones.size} OFERTA${if (negociaciones.size == 1) "" else "S"}",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF6366F1),
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
-                                                    "Buscando técnicos en Trujillo...",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp,
-                                                    color = Color(0xFF0F172A)
-                                                )
-                                                Text(
-                                                    "Tu solicitud es visible en la bolsa de trabajo. Te notificaremos al recibir cotizaciones.",
-                                                    fontSize = 11.sp,
-                                                    color = Color(0xFF64748B)
+                                                    text = "Para: ${sol.nombreCategoria} — ${sol.descripcion}",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 12.sp,
+                                                    color = Color(0xFF334155),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
                                                 )
                                             }
-                                        }
-                                    }
-                                } else {
+
+                                            if (negociaciones.isEmpty()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = Color.White,
+                                                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(16.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = Color(0xFF6366F1)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(12.dp))
+                                                        Column {
+                                                            Text(
+                                                                "Buscando técnicos en Trujillo...",
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 13.sp,
+                                                                color = Color(0xFF0F172A)
+                                                            )
+                                                            Text(
+                                                                "Tu solicitud es visible en la bolsa de trabajo. Te notificaremos al recibir cotizaciones.",
+                                                                fontSize = 11.sp,
+                                                                color = Color(0xFF64748B)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            } else {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         negociaciones.forEach { neg ->
                                             val estaProcesando = procesandoNegociacion[neg.idNegociacion] == true
@@ -419,11 +492,23 @@ fun MisSolicitudesScreen(
                                                     }
                                                 }
                                             )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                    }
+                    item {
+                        PaginationBar(
+                            currentPage = currentPage,
+                            hasNextPage = hasNextPage,
+                            isLoading = cargando,
+                            onPrevious = { if (currentPage > 0) cargarDatos(currentPage - 1) },
+                            onNext = { if (hasNextPage) cargarDatos(currentPage + 1) }
+                        )
                     }
                 }
             }

@@ -1,4 +1,4 @@
-﻿package pe.kucho.app.ui.cliente.viewmodel
+package pe.kucho.app.ui.cliente.viewmodel
 
 import android.content.Context
 import androidx.lifecycle.ViewModel
@@ -50,20 +50,16 @@ class CrearSolicitudViewModel(
 
     /**
      * Crea una nueva solicitud de servicio.
-     * POST no es idempotente: deshabilitar el botón mientras isSuccessful = false
-     * para evitar duplicados (el ViewModel emite Cargando durante la petición).
+     * Soporta creación online y offline: si no hay conexión a internet,
+     * se encola localmente en SQLite para sincronizarse cuando se recupere la red.
      */
     fun crearSolicitud(context: Context, request: CrearSolicitudRequest) {
-        if (!NetworkChecker.isConnected(context)) {
-            _crearState.value = UiState.SinConexion
-            return
-        }
         _crearState.value = UiState.Cargando
         viewModelScope.launch {
             val result = solicitudRepository.crearSolicitud(request)
             _crearState.value = result.fold(
                 onSuccess = { UiState.Exito(it) },
-                onFailure = { UiState.Error(it.message ?: "Error al crear solicitud") }
+                onFailure = { UiState.Error(it.message ?: "Error al registrar solicitud") }
             )
         }
     }

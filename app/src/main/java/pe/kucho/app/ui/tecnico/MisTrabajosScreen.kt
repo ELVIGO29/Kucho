@@ -22,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import pe.kucho.app.data.model.SolicitudResponse
 import pe.kucho.app.data.model.UiState
 import pe.kucho.app.ui.cliente.obtenerColoresEstado
 import pe.kucho.app.ui.shared.InAppNotificationData
@@ -41,6 +42,10 @@ fun MisTrabajosScreen(
     val notificacionState = rememberInAppNotificationState()
     val trabajosState by vm.trabajosState.collectAsState()
     val accionState by vm.accionState.collectAsState()
+
+    // Estado del diálogo nativo de Acta de Conformidad y Firma Digital
+    var solicitudParaActa by remember { mutableStateOf<SolicitudResponse?>(null) }
+    var enviandoActa by remember { mutableStateOf(false) }
 
     // Carga inicial al entrar por primera vez
     LaunchedEffect(Unit) { vm.cargarTrabajos(context) }
@@ -227,25 +232,12 @@ fun MisTrabajosScreen(
                                 // 3. Botones de acción de avance de estado
                                 if (sol.estado.equals("EN_PROGRESO", ignoreCase = true)) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        // Botón Principal: Lanzar Flutter + Firebase Acta Digital
-                                        // El token se obtiene en IO thread dentro del ViewModel (sin bloquear UI)
+                                        // Botón Principal: Abrir Acta de Conformidad y Firma Digital NATIVA
                                         Button(
-                                            onClick = {
-                                                vm.lanzarActaDigital(
-                                                    context = context,
-                                                    idSolicitud = sol.idSolicitud,
-                                                    nombreCliente = sol.nombreCliente ?: "Cliente",
-                                                    categoria = sol.nombreCategoria,
-                                                    distrito = sol.distrito ?: "Trujillo",
-                                                    monto = sol.precioPactado ?: 0.0,
-                                                    onFallback = {
-                                                        vm.actualizarEstado(context, sol.idSolicitud, "FINALIZADO")
-                                                    }
-                                                )
-                                            },
-                                            enabled = !accionCargando,
+                                            onClick = { solicitudParaActa = sol },
+                                            enabled = !accionCargando && !enviandoActa,
                                             shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF6F00)),
                                             modifier = Modifier.fillMaxWidth().height(48.dp)
                                         ) {
                                             Row(
@@ -311,6 +303,45 @@ fun MisTrabajosScreen(
             }
             else -> {}
         }
+    }
+
+    if (solicitudParaActa != null) {
+        val solActa = solicitudParaActa!!
+        ActaDigitalDialog(
+            solicitud = solActa,
+            enviando = enviandoActa,
+            onDismiss = { solicitudParaActa = null },
+            onConfirmar = { observaciones, totalPuntos ->
+                enviandoActa = true
+                vm.registrarActaDigital(
+                    context = context,
+                    idSolicitud = solActa.idSolicitud,
+                    nombreCliente = solActa.nombreCliente ?: "Cliente",
+                    categoria = solActa.nombreCategoria,
+                    distrito = solActa.distrito ?: "Trujillo",
+                    monto = solActa.precioPactado ?: 0.0,
+                    observaciones = observaciones,
+                    totalPuntosFirma = totalPuntos,
+                    onSuccess = {
+                        enviandoActa = false
+                        solicitudParaActa = null
+                        notificacionState.mostrar(
+                            InAppNotificationData(
+                                tipo = TipoNotificacionInApp.SERVICIO_FINALIZADO,
+                                titulo = "¡Acta Digital Registrada!",
+                                mensaje = "El servicio concluyó conforme y el acta ha sido respaldada en Firebase Firestore.",
+                                textoAccion = "Conforme"
+                            )
+                        )
+                        Toast.makeText(context, "✅ Acta y firma registradas exitosamente", Toast.LENGTH_SHORT).show()
+                    },
+                    onError = { err ->
+                        enviandoActa = false
+                        Toast.makeText(context, "Error: $err", Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+        )
     }
 
     NotificacionInAppOverlay(state = notificacionState)

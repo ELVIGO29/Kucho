@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import pe.kucho.app.data.model.UiState
 import pe.kucho.app.ui.shared.GraficoBilletera
+import pe.kucho.app.ui.shared.PaginationBar
+import pe.kucho.app.ui.shared.SkeletonList
 import pe.kucho.app.ui.tecnico.viewmodel.BilleteraViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,9 +70,7 @@ fun BilleteraScreen(
     ) { padding ->
         when (val state = billeteraState) {
             is UiState.Cargando -> {
-                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFF6366F1))
-                }
+                SkeletonList(count = 3, modifier = Modifier.fillMaxSize().padding(padding))
             }
             is UiState.SinConexion -> {
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
@@ -94,6 +94,14 @@ fun BilleteraScreen(
                 val billetera = state.datos
                 val transacciones = billetera.transacciones ?: emptyList()
                 val recargarCargando = recargarState is UiState.Cargando
+                val txPageSize = 8
+                var txPage by remember(transacciones.size) { mutableIntStateOf(0) }
+                val txTotalPages = if (transacciones.isEmpty()) 1 else (transacciones.size + txPageSize - 1) / txPageSize
+                val txPaginadas = remember(transacciones, txPage) {
+                    val start = txPage * txPageSize
+                    if (start >= transacciones.size) emptyList()
+                    else transacciones.subList(start, minOf(start + txPageSize, transacciones.size))
+                }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding),
@@ -214,7 +222,7 @@ fun BilleteraScreen(
                             }
                         }
                     } else {
-                        items(transacciones) { tx ->
+                        items(txPaginadas) { tx ->
                             val esRecarga = tx.tipo.equals("RECARGA", ignoreCase = true)
                             Card(
                                 shape = RoundedCornerShape(16.dp),
@@ -259,6 +267,17 @@ fun BilleteraScreen(
                                         color = if (esRecarga) Color(0xFF059669) else Color(0xFFE11D48)
                                     )
                                 }
+                            }
+                        }
+                        if (txTotalPages > 1) {
+                            item {
+                                PaginationBar(
+                                    currentPage = txPage,
+                                    hasNextPage = txPage + 1 < txTotalPages,
+                                    totalPages = txTotalPages,
+                                    onPrevious = { if (txPage > 0) txPage-- },
+                                    onNext = { if (txPage + 1 < txTotalPages) txPage++ }
+                                )
                             }
                         }
                     }

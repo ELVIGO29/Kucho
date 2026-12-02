@@ -82,7 +82,12 @@ fun CrearSolicitudScreen(
     LaunchedEffect(crearState) {
         when (val s = crearState) {
             is UiState.Exito -> {
-                Toast.makeText(context, "Solicitud creada exitosamente!", Toast.LENGTH_SHORT).show()
+                val mensaje = if (s.datos.estado == "PENDIENTE_SYNC") {
+                    "¡Guardado offline! Se sincronizará automáticamente con internet."
+                } else {
+                    "¡Solicitud creada exitosamente!"
+                }
+                Toast.makeText(context, mensaje, Toast.LENGTH_LONG).show()
                 vm.resetCrearState(); onBack()
             }
             is UiState.Error -> {

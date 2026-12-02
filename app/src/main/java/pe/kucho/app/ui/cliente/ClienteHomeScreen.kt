@@ -199,5 +199,6 @@ fun obtenerColoresEstado(estado: String): Pair<Color, Color> = when (estado.uppe
     "FINALIZADO" -> Color(0xFFD1FAE5) to Color(0xFF059669)
     "CANCELADO" -> Color(0xFFFEE2E2) to Color(0xFFDC2626)
     "ASIGNADO", "ACEPTADO" -> Color(0xFFDBEAFE) to Color(0xFF2563EB)
+    "PENDIENTE_SYNC" -> Color(0xFFFFF7ED) to Color(0xFFEA580C)
     else -> Color(0xFFF1F5F9) to Color(0xFF64748B)
 }

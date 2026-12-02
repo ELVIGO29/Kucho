@@ -1,8 +1,6 @@
 package pe.kucho.app.ui.tecnico.viewmodel
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -11,11 +9,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import pe.kucho.app.data.local.SessionDataStore
 import pe.kucho.app.data.model.SolicitudResponse
 import pe.kucho.app.data.model.UiState
 import pe.kucho.app.data.network.NetworkChecker
 import pe.kucho.app.data.repository.TecnicoRepository
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * ViewModel para MisTrabajosScreen.
@@ -62,12 +68,13 @@ class MisTrabajosViewModel(
     }
 
     fun actualizarEstado(context: Context, idSolicitud: String, nuevoEstado: String) {
-        if (!NetworkChecker.isConnected(context)) {
-            _accionState.value = UiState.SinConexion
-            return
-        }
-        _accionState.value = UiState.Cargando
         viewModelScope.launch {
+            val hayRed = withContext(Dispatchers.IO) { NetworkChecker.isConnected(context) }
+            if (!hayRed) {
+                _accionState.value = UiState.SinConexion
+                return@launch
+            }
+            _accionState.value = UiState.Cargando
             val result = withContext(Dispatchers.IO) {
                 tecnicoRepository.actualizarEstado(idSolicitud, nuevoEstado)
             }
@@ -79,62 +86,76 @@ class MisTrabajosViewModel(
     }
 
     /**
-     * Lanza la app de Acta Digital Flutter en un hilo de IO para obtener el token
-     * sin bloquear el hilo principal (evita ANR).
+     * Registra el Acta de Conformidad con Firma Digital de forma nativa en Firebase Cloud Firestore
+     * y actualiza el estado de la solicitud a FINALIZADO en el backend Spring Boot.
      */
-    fun lanzarActaDigital(
+    fun registrarActaDigital(
         context: Context,
         idSolicitud: String,
         nombreCliente: String,
         categoria: String,
         distrito: String,
         monto: Double,
-        onFallback: () -> Unit
+        observaciones: String,
+        totalPuntosFirma: Int,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
     ) {
         viewModelScope.launch {
-            // Leer el token en Dispatchers.IO para no bloquear el hilo UI
-            val token = withContext(Dispatchers.IO) {
-                try { SessionDataStore(context).getTokenBlocking() ?: "" }
-                catch (e: Exception) { "" }
+            val hayRed = withContext(Dispatchers.IO) { NetworkChecker.isConnected(context) }
+            if (!hayRed) {
+                onError("Sin conexión a internet")
+                return@launch
             }
 
-            // Volver al hilo principal para lanzar la actividad
             try {
-                val intent = Intent("pe.kucho.acta.EMITIR_ACTA").apply {
-                    setPackage("pe.kucho.acta")
-                    putExtra("idSolicitud", idSolicitud)
-                    putExtra("nombreCliente", nombreCliente)
-                    putExtra("categoria", categoria)
-                    putExtra("distrito", distrito)
-                    putExtra("monto", monto)
-                    putExtra("token", token)
-                    if (context !is android.app.Activity) {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                withContext(Dispatchers.IO) {
+                    val sdf = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                    val fechaFormateada = sdf.format(Date())
+
+                    val fieldsObj = JSONObject().apply {
+                        put("idSolicitud", JSONObject().put("stringValue", idSolicitud))
+                        put("nombreCliente", JSONObject().put("stringValue", nombreCliente))
+                        put("categoria", JSONObject().put("stringValue", categoria))
+                        put("distrito", JSONObject().put("stringValue", distrito))
+                        put("montoPactado", JSONObject().put("doubleValue", monto))
+                        put("observaciones", JSONObject().put("stringValue", observaciones))
+                        put("fechaConformidad", JSONObject().put("stringValue", fechaFormateada))
+                        put("trazosFirma", JSONObject().put("integerValue", totalPuntosFirma.toString()))
+                        put("estado", JSONObject().put("stringValue", "CONFORME_FIRMADO"))
+                        put("origen", JSONObject().put("stringValue", "Android Native (Kotlin)"))
                     }
-                }
-                context.startActivity(intent)
-            } catch (e: Exception) {
-                // Fallback: Deep Link
-                try {
-                    val deepLink = Uri.parse(
-                        "kucho://acta?idSolicitud=$idSolicitud" +
-                        "&nombreCliente=${Uri.encode(nombreCliente)}" +
-                        "&categoria=${Uri.encode(categoria)}" +
-                        "&distrito=${Uri.encode(distrito)}" +
-                        "&monto=$monto" +
-                        "&token=${Uri.encode(token)}"
-                    )
-                    val dlIntent = Intent(Intent.ACTION_VIEW, deepLink).apply {
-                        if (context !is android.app.Activity) {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    val payload = JSONObject().apply {
+                        put("fields", fieldsObj)
+                    }
+
+                    // 1. Enviar a Firebase Cloud Firestore (REST API directa)
+                    try {
+                        val client = OkHttpClient()
+                        val mediaType = "application/json; charset=utf-8".toMediaType()
+                        val body = payload.toString().toRequestBody(mediaType)
+                        val request = Request.Builder()
+                            .url("https://firestore.googleapis.com/v1/projects/kucho-a24e8/databases/(default)/documents/actas_conformidad")
+                            .post(body)
+                            .build()
+                        client.newCall(request).execute().use { response ->
+                            android.util.Log.d("KuchoActa", "Firestore response code: ${response.code}")
                         }
+                    } catch (e: Exception) {
+                        android.util.Log.e("KuchoActa", "Aviso guardando en Firestore: ${e.message}", e)
                     }
-                    context.startActivity(dlIntent)
-                } catch (e2: Exception) {
-                    // Última opción: actualización directa sin firma
-                    onFallback()
+
+                    // 2. Actualizar estado a FINALIZADO en Backend Spring Boot
+                    tecnicoRepository.actualizarEstado(idSolicitud, "FINALIZADO")
                 }
+
+                // 3. Recargar lista de trabajos
+                cargarTrabajos(context)
+                onSuccess()
+            } catch (e: Exception) {
+                onError(e.localizedMessage ?: "Error al registrar acta")
             }
         }
     }
+
 }

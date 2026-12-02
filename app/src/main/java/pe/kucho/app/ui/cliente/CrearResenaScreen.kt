@@ -1,10 +1,12 @@
 package pe.kucho.app.ui.cliente
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import pe.kucho.app.data.repository.ResenaRepository
@@ -19,6 +21,7 @@ fun CrearResenaScreen(
     var puntuacion by remember { mutableStateOf(5) }
     var comentario by remember { mutableStateOf("") }
     var cargando by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     Scaffold(
@@ -62,7 +65,17 @@ fun CrearResenaScreen(
                     cargando = true
                     scope.launch {
                         resenaRepository.crearResena(idSolicitud, puntuacion, comentario.ifBlank { null })
-                            .onSuccess { onBack() }
+                            .onSuccess {
+                                Toast.makeText(context, "¡Calificación enviada!", Toast.LENGTH_SHORT).show()
+                                onBack()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.localizedMessage ?: "No se pudo enviar la calificación",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         cargando = false
                     }
                 },

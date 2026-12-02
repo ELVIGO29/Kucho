@@ -29,6 +29,9 @@ import pe.kucho.app.data.repository.BilleteraRepository
 import pe.kucho.app.data.repository.NegociacionRepository
 import pe.kucho.app.data.repository.SolicitudRepository
 import pe.kucho.app.data.repository.TecnicoRepository
+import pe.kucho.app.ui.shared.OfflineBanner
+import pe.kucho.app.ui.shared.PaginationBar
+import pe.kucho.app.ui.shared.SkeletonList
 
 data class DatosConfirmacionOferta(
     val idSolicitud: String,
@@ -75,7 +78,12 @@ fun BolsaTrabajosScreen(
         }
     }
 
-    fun cargarDatos() {
+    var currentPage by remember { mutableIntStateOf(0) }
+    val pageSize = 10
+    var hasNextPage by remember { mutableStateOf(false) }
+
+    fun cargarDatos(page: Int = currentPage) {
+        currentPage = page
         cargando = true
         scope.launch {
             tecnicoRepository.obtenerMiPerfil().onSuccess { p ->
@@ -84,8 +92,9 @@ fun BolsaTrabajosScreen(
             billeteraRepository.obtenerMiBilletera().onSuccess { b ->
                 billetera = b
             }
-            solicitudRepository.obtenerSolicitudesDisponibles().onSuccess { lista ->
+            solicitudRepository.obtenerSolicitudesDisponibles(page = page, size = pageSize).onSuccess { lista ->
                 todasLasSolicitudes = lista
+                hasNextPage = lista.size >= pageSize
                 cargando = false
 
                 lista.forEach { sol ->
@@ -95,6 +104,7 @@ fun BolsaTrabajosScreen(
                 }
             }.onFailure {
                 todasLasSolicitudes = emptyList()
+                hasNextPage = false
                 cargando = false
             }
         }
@@ -122,12 +132,13 @@ fun BolsaTrabajosScreen(
             )
         }
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .background(Color(0xFFF8FAFC))
+                .background(MaterialTheme.colorScheme.background)
         ) {
+            OfflineBanner()
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -597,6 +608,15 @@ fun BolsaTrabajosScreen(
                             }
                         }
                     }
+                }
+                item {
+                    PaginationBar(
+                        currentPage = currentPage,
+                        hasNextPage = hasNextPage,
+                        isLoading = cargando,
+                        onPrevious = { if (currentPage > 0) cargarDatos(currentPage - 1) },
+                        onNext = { if (hasNextPage) cargarDatos(currentPage + 1) }
+                    )
                 }
             }
         }

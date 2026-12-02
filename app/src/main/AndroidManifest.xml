@@ -13,17 +13,6 @@
     <!-- Notificaciones Push (requerido Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Visibilidad de paquete para integración con Acta Digital Flutter -->
-    <queries>
-        <package android:name="pe.kucho.acta" />
-        <intent>
-            <action android:name="pe.kucho.acta.EMITIR_ACTA" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="kucho" android:host="acta" />
-        </intent>
-    </queries>
 
     <application
         android:name=".KuchoApplication"

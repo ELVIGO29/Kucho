@@ -9,7 +9,7 @@ class KuchoDbHelper private constructor(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "kucho_local.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 3
 
         @Volatile
         private var instance: KuchoDbHelper? = null
@@ -57,11 +57,71 @@ class KuchoDbHelper private constructor(context: Context) :
             )
             """.trimIndent()
         )
+
+        // Tabla de Solicitudes Pendientes de Sincronización (Offline Outbox Pattern)
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS solicitudes_pendientes_sync (
+                idLocal TEXT PRIMARY KEY,
+                idCategoria TEXT NOT NULL,
+                descripcion TEXT NOT NULL,
+                distrito TEXT NOT NULL,
+                referenciaDireccion TEXT,
+                latitud REAL,
+                longitud REAL,
+                precioPactado REAL,
+                fechaCreacion TEXT NOT NULL,
+                nombreCategoria TEXT
+            )
+            """.trimIndent()
+        )
+
+        crearTablasV3(db)
+    }
+
+    private fun crearTablasV3(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS acciones_pendientes_sync (
+                idLocal TEXT PRIMARY KEY,
+                tipo TEXT NOT NULL,
+                targetId TEXT NOT NULL,
+                monto REAL,
+                fechaCreacion TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS kv_cache (
+                cacheKey TEXT PRIMARY KEY,
+                jsonValue TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS categorias")
-        db.execSQL("DROP TABLE IF EXISTS solicitudes_cache")
-        onCreate(db)
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS solicitudes_pendientes_sync (
+                    idLocal TEXT PRIMARY KEY,
+                    idCategoria TEXT NOT NULL,
+                    descripcion TEXT NOT NULL,
+                    distrito TEXT NOT NULL,
+                    referenciaDireccion TEXT,
+                    latitud REAL,
+                    longitud REAL,
+                    precioPactado REAL,
+                    fechaCreacion TEXT NOT NULL,
+                    nombreCategoria TEXT
+                )
+                """.trimIndent()
+            )
+        }
+        if (oldVersion < 3) {
+            crearTablasV3(db)
+        }
     }
 }

@@ -28,6 +28,10 @@ import kotlinx.coroutines.launch
 import pe.kucho.app.data.local.SessionDataStore
 import pe.kucho.app.data.model.*
 import pe.kucho.app.data.network.RetrofitClient
+import pe.kucho.app.data.repository.AdminRepository
+import pe.kucho.app.data.repository.CategoriaRepository
+import pe.kucho.app.ui.shared.OfflineBanner
+import pe.kucho.app.ui.shared.PaginationBar
 import java.util.Locale
 
 enum class AdminTab(val title: String, val icon: ImageVector) {
@@ -44,6 +48,8 @@ fun AdminDashboardScreen(
 ) {
     val context = LocalContext.current
     val sessionDataStore = remember { SessionDataStore(context) }
+    val adminRepository = remember { AdminRepository() }
+    val categoriaRepository = remember { CategoriaRepository() }
     val scope = rememberCoroutineScope()
 
     var selectedTab by remember { mutableStateOf(AdminTab.RESUMEN) }
@@ -62,54 +68,39 @@ fun AdminDashboardScreen(
     var catSlug by remember { mutableStateOf("") }
     var catIcono by remember { mutableStateOf("") }
 
-    fun reloadAllData() {
-        scope.launch {
-            isLoading = true
-            try {
-                // 1. Obtener y configurar el token en RetrofitClient
-                val savedToken = sessionDataStore.getToken().firstOrNull() ?: ""
-                if (savedToken.isBlank()) {
-                    Toast.makeText(context, "No hay sesión activa. Por favor inicia sesión.", Toast.LENGTH_SHORT).show()
-                    isLoading = false
-                    return@launch
-                }
-
-                RetrofitClient.init { savedToken }
-                val api = RetrofitClient.apiService
-
-                // 2. Cargar Estadísticas Admin
-                val statsRes = api.obtenerEstadisticasDashboard()
-                if (statsRes.isSuccessful) {
-                    stats = statsRes.body()
-                } else {
-                    Toast.makeText(context, "Stats: Error ${statsRes.code()}", Toast.LENGTH_SHORT).show()
-                }
-
-                // 3. Cargar Técnicos
-                val tecRes = api.obtenerTecnicosActivos()
-                if (tecRes.isSuccessful) {
-                    tecnicos = tecRes.body() ?: emptyList()
-                }
-
-                // 4. Cargar Categorías
-                val catRes = api.listarCategorias()
-                if (catRes.isSuccessful) {
-                    categorias = catRes.body() ?: emptyList()
-                }
-
-                // 5. Cargar Solicitudes Admin
-                val solRes = api.obtenerSolicitudesAdmin(page = 0, size = 100)
-                if (solRes.isSuccessful) {
-                    solicitudes = solRes.body()?.content ?: emptyList()
-                } else {
-                    Toast.makeText(context, "Solicitudes: Error ${solRes.code()}", Toast.LENGTH_SHORT).show()
-                }
-
-            } catch (e: Exception) {
-                Toast.makeText(context, "Error: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-            } finally {
+    suspend fun reloadAllData() {
+        isLoading = true
+        try {
+            // 1. Obtener y configurar el token en RetrofitClient
+            val savedToken = sessionDataStore.getToken().firstOrNull() ?: ""
+            if (savedToken.isBlank()) {
+                Toast.makeText(context, "No hay sesión activa. Por favor inicia sesión.", Toast.LENGTH_SHORT).show()
                 isLoading = false
+                return
             }
+
+            RetrofitClient.init { savedToken }
+
+            // 2. Cargar Estadísticas Admin (con fallback offline)
+            adminRepository.obtenerEstadisticas().onSuccess { stats = it }
+
+            // 3. Cargar Técnicos (con fallback offline)
+            adminRepository.obtenerTecnicosActivos().onSuccess { tecnicos = it }
+
+            // 4. Cargar Categorías (con fallback offline)
+            categoriaRepository.listarCategorias().onSuccess { categorias = it }
+
+            // 5. Cargar Solicitudes Admin (con fallback offline)
+            adminRepository.obtenerSolicitudesAdmin(page = 0, size = 100).onSuccess {
+                solicitudes = it.content
+            }
+
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Toast.makeText(context, "Error: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+        } finally {
+            isLoading = false
         }
     }
 
@@ -139,7 +130,7 @@ fun AdminDashboardScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { reloadAllData() }) {
+                    IconButton(onClick = { scope.launch { reloadAllData() } }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Recargar")
                     }
                     IconButton(onClick = {
@@ -172,18 +163,20 @@ fun AdminDashboardScreen(
             }
         }
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = Color(0xFF6366F1)
-                )
-            } else {
+            OfflineBanner(onReconnected = { scope.launch { reloadAllData() } })
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center),
+                        color = Color(0xFF6366F1)
+                    )
+                } else {
                 when (selectedTab) {
                     AdminTab.RESUMEN -> AdminResumenTab(
                         stats = stats,
@@ -196,22 +189,16 @@ fun AdminDashboardScreen(
                         tecnicos = tecnicos,
                         onToggleVerificado = { id, nuevoEstado ->
                             scope.launch {
-                                try {
-                                    val token = sessionDataStore.getToken().firstOrNull() ?: ""
-                                    RetrofitClient.init { token }
-
-                                    val res = RetrofitClient.apiService.verificarTecnico(
-                                        idTecnico = id,
-                                        request = VerificarTecnicoRequest(verificado = nuevoEstado)
-                                    )
-                                    if (res.isSuccessful) {
-                                        Toast.makeText(context, if (nuevoEstado) "✅ Técnico aprobado" else "🚫 Verificación revocada", Toast.LENGTH_SHORT).show()
-                                        reloadAllData()
-                                    } else {
-                                        Toast.makeText(context, "Error: ${res.code()}", Toast.LENGTH_SHORT).show()
-                                    }
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                val token = sessionDataStore.getToken().firstOrNull() ?: ""
+                                RetrofitClient.init { token }
+                                adminRepository.verificarTecnico(id, nuevoEstado).onSuccess { offline ->
+                                    val msg = if (offline) {
+                                        "Guardado sin conexión. Se sincronizará al volver la red."
+                                    } else if (nuevoEstado) "✅ Técnico aprobado" else "🚫 Verificación revocada"
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    reloadAllData()
+                                }.onFailure {
+                                    Toast.makeText(context, "Error: ${it.localizedMessage}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
@@ -234,28 +221,21 @@ fun AdminDashboardScreen(
                         },
                         onToggleEstado = { cat ->
                             scope.launch {
-                                try {
-                                    val token = sessionDataStore.getToken().firstOrNull() ?: ""
-                                    RetrofitClient.init { token }
-
-                                    val res = RetrofitClient.apiService.cambiarEstadoCategoria(
-                                        idCategoria = cat.idCategoria,
-                                        activo = !cat.activo
-                                    )
-                                    if (res.isSuccessful) {
-                                        Toast.makeText(context, "Estado actualizado", Toast.LENGTH_SHORT).show()
-                                        reloadAllData()
-                                    } else {
-                                        Toast.makeText(context, "Error: ${res.code()}", Toast.LENGTH_SHORT).show()
-                                    }
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                val token = sessionDataStore.getToken().firstOrNull() ?: ""
+                                RetrofitClient.init { token }
+                                adminRepository.cambiarEstadoCategoria(cat.idCategoria, !cat.activo).onSuccess { offline ->
+                                    val msg = if (offline) "Estado guardado sin conexión (se sincronizará)." else "Estado actualizado"
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    reloadAllData()
+                                }.onFailure {
+                                    Toast.makeText(context, "Error: ${it.localizedMessage}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
                     )
                     AdminTab.SOLICITUDES -> AdminSolicitudesTab(solicitudes = solicitudes)
                 }
+            }
             }
         }
     }
@@ -321,30 +301,27 @@ fun AdminDashboardScreen(
                                     return@Button
                                 }
                                 scope.launch {
-                                    try {
-                                        val token = sessionDataStore.getToken().firstOrNull() ?: ""
-                                        RetrofitClient.init { token }
+                                    val token = sessionDataStore.getToken().firstOrNull() ?: ""
+                                    RetrofitClient.init { token }
 
-                                        val req = CrearCategoriaRequest(
-                                            nombre = catNombre.trim(),
-                                            slug = catSlug.trim(),
-                                            icono = catIcono.trim().ifBlank { null }
-                                        )
-                                        val res = if (editingCategory != null) {
-                                            RetrofitClient.apiService.actualizarCategoria(editingCategory!!.idCategoria, req)
-                                        } else {
-                                            RetrofitClient.apiService.crearCategoria(req)
-                                        }
+                                    val req = CrearCategoriaRequest(
+                                        nombre = catNombre.trim(),
+                                        slug = catSlug.trim(),
+                                        icono = catIcono.trim().ifBlank { null }
+                                    )
+                                    val result = if (editingCategory != null) {
+                                        adminRepository.actualizarCategoria(editingCategory!!.idCategoria, req)
+                                    } else {
+                                        adminRepository.crearCategoria(req)
+                                    }
 
-                                        if (res.isSuccessful) {
-                                            showCategoryDialog = false
-                                            reloadAllData()
-                                            Toast.makeText(context, "Categoría guardada", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, "Error: ${res.code()}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "Error: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                                    result.onSuccess { offline ->
+                                        showCategoryDialog = false
+                                        reloadAllData()
+                                        val msg = if (offline) "Categoría guardada sin conexión (se sincronizará)." else "Categoría guardada"
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }.onFailure {
+                                        Toast.makeText(context, "Error: ${it.localizedMessage}", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
@@ -502,7 +479,7 @@ fun AdminResumenTab(
                         }
                     }
                     if (tecnicos.isEmpty()) {
-                        Text("No hay técnicos pendientes de revisión.", color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                        Text("No hay técnicos pendientes de revisión.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                     } else {
                         tecnicos.take(3).forEach { tec ->
                             Row(
@@ -522,7 +499,7 @@ fun AdminResumenTab(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(tec.nombre, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                    Text(tec.biografia ?: "Registrado recientemente", color = Color.Gray, fontSize = 12.sp, maxLines = 1)
+                                    Text(tec.biografia ?: "Registrado recientemente", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
                                 }
                                 Button(
                                     onClick = onVerificarTecnicoClick,
@@ -558,7 +535,7 @@ fun AdminResumenTab(
                         }
                     }
                     if (solicitudes.isEmpty()) {
-                        Text("No hay solicitudes registradas.", color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                        Text("No hay solicitudes registradas.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                     } else {
                         solicitudes.forEach { sol ->
                             Row(
@@ -570,7 +547,7 @@ fun AdminResumenTab(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("#${sol.idSolicitud.take(6).uppercase(Locale.ROOT)} • ${sol.distrito}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(sol.nombreCategoria, color = Color.Gray, fontSize = 12.sp)
+                                    Text(sol.nombreCategoria, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                                 }
                                 StatusBadge(estado = sol.estado)
                             }
@@ -606,7 +583,7 @@ fun KpiCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(value, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(modifier = Modifier.height(2.dp))
@@ -632,6 +609,14 @@ fun AdminValidarTecnicosTab(
     tecnicos: List<TecnicoResponse>,
     onToggleVerificado: (String, Boolean) -> Unit
 ) {
+    val pageSize = 10
+    var currentPage by remember(tecnicos.size) { mutableIntStateOf(0) }
+    val totalPages = if (tecnicos.isEmpty()) 1 else (tecnicos.size + pageSize - 1) / pageSize
+    val tecnicosPaginados = remember(tecnicos, currentPage) {
+        val start = currentPage * pageSize
+        if (start >= tecnicos.size) emptyList() else tecnicos.subList(start, minOf(start + pageSize, tecnicos.size))
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -640,18 +625,18 @@ fun AdminValidarTecnicosTab(
         item {
             Column {
                 Text("Validar Técnicos", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("Aprueba o revoca a los técnicos registrados en el sistema.", color = Color.Gray, fontSize = 13.sp)
+                Text("Aprueba o revoca a los técnicos registrados en el sistema.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             }
         }
 
         if (tecnicos.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-                    Text("No hay técnicos registrados", color = Color.Gray)
+                    Text("No hay técnicos registrados", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         } else {
-            items(tecnicos) { tec ->
+            items(tecnicosPaginados) { tec ->
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -670,7 +655,7 @@ fun AdminValidarTecnicosTab(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(tec.nombre, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(tec.biografia ?: "Sin biografía", color = Color.Gray, fontSize = 12.sp, maxLines = 2)
+                                Text(tec.biografia ?: "Sin biografía", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 2)
                             }
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -688,7 +673,7 @@ fun AdminValidarTecnicosTab(
 
                         if (!tec.zonas.isNullOrEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text("Zonas: ${tec.zonas.joinToString(", ")}", fontSize = 12.sp, color = Color.Gray)
+                            Text("Zonas: ${tec.zonas.joinToString(", ")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -715,6 +700,17 @@ fun AdminValidarTecnicosTab(
                     }
                 }
             }
+            if (totalPages > 1) {
+                item {
+                    PaginationBar(
+                        currentPage = currentPage,
+                        hasNextPage = currentPage + 1 < totalPages,
+                        totalPages = totalPages,
+                        onPrevious = { if (currentPage > 0) currentPage-- },
+                        onNext = { if (currentPage + 1 < totalPages) currentPage++ }
+                    )
+                }
+            }
         }
     }
 }
@@ -729,6 +725,14 @@ fun AdminCategoriasTab(
     onEditarCategoria: (Categoria) -> Unit,
     onToggleEstado: (Categoria) -> Unit
 ) {
+    val pageSize = 8
+    var currentPage by remember(categorias.size) { mutableIntStateOf(0) }
+    val totalPages = if (categorias.isEmpty()) 1 else (categorias.size + pageSize - 1) / pageSize
+    val categoriasPaginadas = remember(categorias, currentPage) {
+        val start = currentPage * pageSize
+        if (start >= categorias.size) emptyList() else categorias.subList(start, minOf(start + pageSize, categorias.size))
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -742,7 +746,7 @@ fun AdminCategoriasTab(
             ) {
                 Column {
                     Text("Catálogo de Categorías", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("Gestiona especialidades y servicios", color = Color.Gray, fontSize = 13.sp)
+                    Text("Gestiona especialidades y servicios", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 }
                 Button(
                     onClick = onNuevaCategoria,
@@ -754,7 +758,7 @@ fun AdminCategoriasTab(
             }
         }
 
-        items(categorias) { cat ->
+        items(categoriasPaginadas) { cat ->
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -770,7 +774,7 @@ fun AdminCategoriasTab(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(cat.nombre, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(cat.slug ?: "", color = Color.Gray, fontSize = 12.sp)
+                        Text(cat.slug ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -786,7 +790,7 @@ fun AdminCategoriasTab(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     IconButton(onClick = { onEditarCategoria(cat) }) {
-                        Icon(Icons.Default.Edit, contentDescription = "Editar", tint = Color.Gray)
+                        Icon(Icons.Default.Edit, contentDescription = "Editar", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { onToggleEstado(cat) }) {
                         Icon(
@@ -798,6 +802,17 @@ fun AdminCategoriasTab(
                 }
             }
         }
+        if (totalPages > 1) {
+            item {
+                PaginationBar(
+                    currentPage = currentPage,
+                    hasNextPage = currentPage + 1 < totalPages,
+                    totalPages = totalPages,
+                    onPrevious = { if (currentPage > 0) currentPage-- },
+                    onNext = { if (currentPage + 1 < totalPages) currentPage++ }
+                )
+            }
+        }
     }
 }
 
@@ -806,6 +821,14 @@ fun AdminCategoriasTab(
 // -------------------------------------------------------------
 @Composable
 fun AdminSolicitudesTab(solicitudes: List<SolicitudResponse>) {
+    val pageSize = 10
+    var currentPage by remember(solicitudes.size) { mutableIntStateOf(0) }
+    val totalPages = if (solicitudes.isEmpty()) 1 else (solicitudes.size + pageSize - 1) / pageSize
+    val solicitudesPaginadas = remember(solicitudes, currentPage) {
+        val start = currentPage * pageSize
+        if (start >= solicitudes.size) emptyList() else solicitudes.subList(start, minOf(start + pageSize, solicitudes.size))
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -814,18 +837,18 @@ fun AdminSolicitudesTab(solicitudes: List<SolicitudResponse>) {
         item {
             Column {
                 Text("Historial de Solicitudes", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("Visualiza y audita todas las solicitudes registradas", color = Color.Gray, fontSize = 13.sp)
+                Text("Visualiza y audita todas las solicitudes registradas", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             }
         }
 
         if (solicitudes.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-                    Text("No hay solicitudes registradas", color = Color.Gray)
+                    Text("No hay solicitudes registradas", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         } else {
-            items(solicitudes) { sol ->
+            items(solicitudesPaginadas) { sol ->
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -843,7 +866,7 @@ fun AdminSolicitudesTab(solicitudes: List<SolicitudResponse>) {
 
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(sol.descripcion, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text("📍 ${sol.distrito} • Categoría: ${sol.nombreCategoria}", color = Color.Gray, fontSize = 12.sp)
+                        Text("📍 ${sol.distrito} • Categoría: ${sol.nombreCategoria}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
 
                         Spacer(modifier = Modifier.height(10.dp))
                         HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
@@ -852,15 +875,15 @@ fun AdminSolicitudesTab(solicitudes: List<SolicitudResponse>) {
                         // Cliente y Técnico
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column {
-                                Text("Cliente:", color = Color.Gray, fontSize = 11.sp)
+                                Text("Cliente:", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                 Text(sol.nombreCliente ?: "N/A", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text(sol.telefonoCliente ?: "", color = Color.Gray, fontSize = 11.sp)
+                                Text(sol.telefonoCliente ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("Técnico Asignado:", color = Color.Gray, fontSize = 11.sp)
-                                Text(sol.nombreTecnico ?: "Sin asignar", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = if (sol.nombreTecnico != null) Color(0xFF10B981) else Color.Gray)
+                                Text("Técnico Asignado:", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                Text(sol.nombreTecnico ?: "Sin asignar", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = if (sol.nombreTecnico != null) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (sol.telefonoTecnico != null) {
-                                    Text(sol.telefonoTecnico, color = Color.Gray, fontSize = 11.sp)
+                                    Text(sol.telefonoTecnico, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -888,6 +911,17 @@ fun AdminSolicitudesTab(solicitudes: List<SolicitudResponse>) {
                     }
                 }
             }
+            if (totalPages > 1) {
+                item {
+                    PaginationBar(
+                        currentPage = currentPage,
+                        hasNextPage = currentPage + 1 < totalPages,
+                        totalPages = totalPages,
+                        onPrevious = { if (currentPage > 0) currentPage-- },
+                        onNext = { if (currentPage + 1 < totalPages) currentPage++ }
+                    )
+                }
+            }
         }
     }
 }
@@ -898,6 +932,7 @@ fun StatusBadge(estado: String) {
         "ASIGNADO" -> Color(0xFFDBEAFE) to Color(0xFF1D4ED8)
         "EN_PROGRESO" -> Color(0xFFFEF3C7) to Color(0xFFB45309)
         "FINALIZADO" -> Color(0xFFD1FAE5) to Color(0xFF047857)
+        "PENDIENTE_SYNC" -> Color(0xFFFFF7ED) to Color(0xFFEA580C)
         "CANCELADO" -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
         else -> Color(0xFFF3F4F6) to Color(0xFF4B5563) // ABIERTO
     }

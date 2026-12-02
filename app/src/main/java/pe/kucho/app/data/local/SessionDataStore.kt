@@ -107,10 +107,14 @@ class SessionDataStore(private val context: Context) {
     }
 
     /**
-     * Cierra la sesion: borra el token cifrado y los datos de DataStore.
+     * Cierra la sesion: borra el token cifrado, los datos de DataStore y el caché SQLite de usuario.
      */
     suspend fun cerrarSesion() {
         encryptedPrefs.edit().clear().apply()
         context.dataStore.edit { it.clear() }
+        try {
+            val dbHelper = pe.kucho.app.data.local.db.KuchoDbHelper.getInstance(context)
+            pe.kucho.app.data.local.db.SolicitudDao(dbHelper).limpiarSolicitudesYPendientes()
+        } catch (_: Exception) {}
     }
 }
