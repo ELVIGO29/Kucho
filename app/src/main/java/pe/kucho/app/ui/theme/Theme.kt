@@ -39,7 +39,7 @@ private val DarkColorScheme = darkColorScheme(
 
 @Composable
 fun KuchoTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
